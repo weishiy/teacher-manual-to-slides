@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "teacher-manual-to-slides"
+version = "0.1.0"
+description = "Convert bilingual teacher manuals into PowerPoint lesson decks"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "python-docx>=1.1.2",
+    "python-pptx>=1.0.2",
+    "edge-tts>=6.1.12",
+    "requests>=2.32.3",
+    "python-dotenv>=1.0.1",
+    "Pillow>=10.4.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3.3"]
+
+[project.scripts]
+manual-to-slides = "manual_to_slides.cli:main"
+gamma-batch = "manual_to_slides.gamma_cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

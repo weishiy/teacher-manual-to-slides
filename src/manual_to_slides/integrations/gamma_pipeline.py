@@ -47,6 +47,7 @@ class GammaBatchPipeline:
         export_as: str = "pptx",
         poll_interval: float = 5.0,
         poll_timeout: float = 600.0,
+        post_process_notes: bool = False,
     ) -> None:
         self.client = GammaClient(api_key)
         self.output_dir = Path(output_dir)
@@ -56,6 +57,7 @@ class GammaBatchPipeline:
         self.export_as = export_as
         self.poll_interval = poll_interval
         self.poll_timeout = poll_timeout
+        self.post_process_notes = post_process_notes
 
     def run(self, docx_path: str | Path, lesson_numbers: list[int]) -> GammaBatchResult:
         docx_path = Path(docx_path)
@@ -136,7 +138,7 @@ class GammaBatchPipeline:
         filename = f"lesson_{lesson_number}_{sanitize_filename(lesson_title)}{suffix}"
         target = self.output_dir / filename
         self.client.download_export(result.export_url, str(target))
-        if self.export_as == "pptx":
+        if self.export_as == "pptx" and self.post_process_notes:
             process_pptx(target)
         return target
 

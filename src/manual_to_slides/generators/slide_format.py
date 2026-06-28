@@ -12,6 +12,37 @@ def format_time_header(start_min: int, end_min: int, title: str) -> str:
     return f"⏰ {start_min}–{end_min}分钟"
 
 
+def format_time_block_for_notes(start_min: int, end_min: int, title: str) -> str:
+    """English time label for speaker notes (no Chinese on slides)."""
+    title = title.strip()
+    if title:
+        return f"{start_min}–{end_min} minutes | {title}"
+    return f"{start_min}–{end_min} minutes"
+
+
+_AUDIO_MARKER_PATTERN = re.compile(
+    r"\s*\[\s*🔊\s*normal\s*\]\s*\[\s*🐢\s*slower\s*\]\s*",
+    re.IGNORECASE,
+)
+
+
+def strip_audio_markers(line: str) -> str:
+    return _AUDIO_MARKER_PATTERN.sub("", line).strip()
+
+
+def is_slide_english_sentence(line: str) -> bool:
+    """True when a line is a clean English practice sentence for the slide body."""
+    cleaned = strip_audio_markers(line.strip())
+    if not cleaned:
+        return False
+    if re.search(r"[\u4e00-\u9fff]", cleaned):
+        return False
+    if cleaned.startswith("⏰"):
+        return False
+    latin = len(re.findall(r"[A-Za-z]", cleaned))
+    return latin >= 3
+
+
 def split_student_lines(text: str) -> tuple[list[str], list[str]]:
     english: list[str] = []
     chinese: list[str] = []

@@ -5,10 +5,11 @@ import re
 from manual_to_slides.generators.slide_format import (
     clean_english_line,
     extract_overview,
-    format_time_header,
+    format_time_block_for_notes,
     split_student_lines,
 )
 from manual_to_slides.models import Lesson
+from manual_to_slides.integrations.gamma_card_layouts import build_lesson_cards
 from manual_to_slides.utils.text import (
     find_best_lesson_index,
     is_english_student_line,
@@ -207,11 +208,7 @@ def _split_teacher_notes(teacher_notes: str) -> tuple[list[str], list[str]]:
 
 
 def _format_english_on_slide(english: list[str]) -> list[str]:
-    lines: list[str] = []
-    for line in english:
-        lines.append(line)
-        lines.append("[ 🔊 normal ] [ 🐢 slower ]")
-    return lines
+    return english
 
 
 def _build_content_card(
@@ -220,35 +217,89 @@ def _build_content_card(
     slide,
     overview: dict[str, str] | None = None,
 ) -> str:
-    header = format_time_header(block.start_min, block.end_min, slide.title)
+    time_note = format_time_block_for_notes(block.start_min, block.end_min, slide.title)
     english = _collect_english_lines(slide.student_text, slide.teacher_notes)
     note_lines, _ = _split_teacher_notes(slide.teacher_notes)
 
-    on_slide = [header]
+    on_slide: list[str] = []
     if english:
-        on_slide.append("")
         on_slide.extend(_format_english_on_slide(english))
 
-    speaker_notes = ["SPEAKER NOTES:"]
+    speaker_notes = ["SPEAKER NOTES:", time_note]
+    speaker_notes.append("[ 🔊 normal ] [ 🐢 slower ]")
     if note_lines:
         speaker_notes.extend(note_lines)
 
     image_hint = _image_hint_for_slide(lesson.number, slide.title, slide.keywords)
+    card_label = f"CARD — {time_note}"
+    on_slide_section = (
+        "ON SLIDE (visible — English sentences ONLY, one sentence per line, no Chinese):"
+        if on_slide
+        else "ON SLIDE (visible — leave minimal; English sentences only when listed below):"
+    )
+    layout_rules = [
+        "DELETE section titles, category labels, icons with instructions, and empty blue boxes.",
+        "DELETE teaching explanations like 'We use in for...' or 'Now we look at...'.",
+        "Move ALL deleted text to speaker notes.",
+    ]
     return "\n".join(
         [
-            f"CARD — {header}",
-            "ON SLIDE (visible — title + English sentences only):",
+            card_label,
+            on_slide_section,
             *on_slide,
             "",
             *speaker_notes,
+            "",
+            "LAYOUT INSTRUCTIONS:",
+            *layout_rules,
             "",
             f"IMAGE: {image_hint}",
         ]
     )
 
 
+def _break_card() -> str:
+    return _card_from_parts(
+        "CARD — Break Time",
+        ["Break Time"],
+        [
+            "Break — 5–10 minutes",
+            "休息10分钟（轻对话）",
+            "Encourage light English conversation during the break.",
+        ],
+        layout=[
+            "ONLY the words 'Break Time' on the slide.",
+            "DELETE all other text, icons, and helper paragraphs from the visible slide.",
+        ],
+    )
+
+
+def _card_from_parts(
+    label: str,
+    on_slide: list[str],
+    speaker_notes: list[str],
+    *,
+    layout: list[str] | None = None,
+) -> str:
+    lines = [label, "ON SLIDE:", *on_slide, "", "SPEAKER NOTES:", *speaker_notes]
+    if layout:
+        lines.extend(["", "LAYOUT INSTRUCTIONS:", *layout])
+    return "\n".join(lines)
+
+
+def _needs_break_after(block, blocks, index: int) -> bool:
+    if index + 1 >= len(blocks):
+        return False
+    next_block = blocks[index + 1]
+    return block.end_min <= 55 and next_block.start_min >= 60
+
+
 def lesson_to_gamma_text(lesson: Lesson) -> str:
     """Structured card input for Gamma generate+preserve mode."""
+    custom_cards = build_lesson_cards(lesson)
+    if custom_cards:
+        return "\n\n---\n\n".join(custom_cards).strip()
+
     overview = extract_overview(lesson)
     cards: list[str] = []
 
@@ -272,21 +323,37 @@ def lesson_to_gamma_text(lesson: Lesson) -> str:
         "\n".join(
             [
                 "CARD 2 — Lesson Goals",
-                "ON SLIDE (visible — title only):",
-                "今天我们学什么？ — Lesson Goals",
+                "ON SLIDE:",
+                "Lesson Goals",
+                "I am ___",
+                "You are ___",
+                "This is ___",
+                "It is not ___",
+                *[
+                    word.strip()
+                    for word in overview["hf_words"].replace(" / ", " ").split()
+                    if word.strip()
+                ],
                 "",
                 "SPEAKER NOTES:",
                 f"目标：{overview['goal']}",
                 f"主题：{overview['theme']}",
                 f"Subtitle: {_lesson_subtitle(lesson)}",
                 f"高频词： {overview['hf_words']}",
+                "",
+                "LAYOUT INSTRUCTIONS:",
+                "KEEP pattern lines and high-frequency words on the slide.",
+                "DELETE empty blue boxes and helper sentences from the visible slide.",
             ]
         )
     )
 
-    for block in lesson.time_blocks:
+    blocks = lesson.time_blocks
+    for index, block in enumerate(blocks):
         for slide in block.slides:
             cards.append(_build_content_card(lesson, block, slide))
+        if _needs_break_after(block, blocks, index):
+            cards.append(_break_card())
 
     return "\n\n---\n\n".join(cards).strip()
 
@@ -304,14 +371,13 @@ def lesson_to_template_prompt(lesson: Lesson) -> str:
         "Delete ALL old Lesson 1 text ('Hello. I Am Here.', 'I am here', etc.).\n"
         "Keep the exact same visual design, layout, colors, icons, spacing, fonts, and card count.\n"
         "Replace 100% of the text on every card using the mappings below.\n"
-        "CRITICAL LAYOUT: Each card has ON SLIDE and SPEAKER NOTES sections.\n"
-        "- ON SLIDE = only the main title/header (⏰ time block) and large English "
-        "practice sentences with [ 🔊 normal ] [ 🐢 slower ] markers.\n"
-        "- SPEAKER NOTES = ALL Chinese text, teacher instructions, 板书, small helper "
-        "text, and tips. Put SPEAKER NOTES content in PowerPoint speaker notes, NOT "
-        "on the visible slide.\n"
-        "Keep bilingual labels in notes when needed, but nothing Chinese or small "
-        "helper text should remain on the visible slide.\n"
+        "CRITICAL LAYOUT: Each card has ON SLIDE, SPEAKER NOTES, and LAYOUT INSTRUCTIONS.\n"
+        "- ON SLIDE = only the exact English lines listed under ON SLIDE. One sentence per line.\n"
+        "- NO Chinese on the visible slide. NO time headers. NO section subtitles.\n"
+        "- DELETE empty decorative boxes, icons with instructions, and teaching paragraphs "
+        "from the visible slide even if the template had them before.\n"
+        "- SPEAKER NOTES = time block, Chinese, teacher instructions, 板书, audio markers.\n"
+        "- Follow LAYOUT INSTRUCTIONS exactly on every card.\n"
         "Replace every image so it matches the IMAGE instruction on each card "
         "(cup, table, bag, door, shop, room, pen, tea, etc.).\n\n"
         f"{card_mapping}"
@@ -319,6 +385,9 @@ def lesson_to_template_prompt(lesson: Lesson) -> str:
 
 
 def estimate_num_cards(lesson: Lesson) -> int:
+    custom = build_lesson_cards(lesson)
+    if custom:
+        return len(custom)
     return max(3, min(2 + len(lesson.slides), 30))
 
 

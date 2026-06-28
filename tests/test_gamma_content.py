@@ -25,9 +25,27 @@ def test_lesson_to_gamma_text_has_card_sections():
     text = lesson_to_gamma_text(lesson)
     assert "CARD 1 — Title Slide" in text
     assert "Lesson 2 – In the Room. At the Door." in text
-    assert "CARD — ⏰ 40–50分钟" in text
+    assert "40–50 minutes" in text
     assert "It is on the table." in text
-    assert "[ 🔊 normal ] [ 🐢 slower ]" in text
+    assert "ON SLIDE" in text
+    assert "SPEAKER NOTES:" in text
+    assert "⏰" not in text.split("ON SLIDE")[1].split("SPEAKER NOTES")[0]
+
+
+def test_lesson_to_gamma_text_has_fourteen_cards_for_lesson_2():
+    from pathlib import Path
+
+    from manual_to_slides.parser.docx_parser import DocxParser
+
+    docx = Path("data/input/Speaking Course manual 1-50 Common Words (1).docx")
+    if not docx.exists():
+        return
+    lesson = DocxParser(docx).parse_lesson(2)
+    text = lesson_to_gamma_text(lesson)
+    cards = text.split("\n\n---\n\n")
+    assert len(cards) == 14
+    assert "CARD 9 — Break Time" in text
+    assert "Break Time" in text
 
 
 def test_template_prompt_requires_full_replacement():

@@ -8,6 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from manual_to_slides.generators.pptx_notes_processor import process_pptx
+from manual_to_slides.generators.warmup_notes_inserter import insert_warmup_notes_batch
 from manual_to_slides.integrations.gamma_client import GammaAPIError, GammaClient
 from manual_to_slides.integrations.gamma_urls import parse_gamma_doc_url, resolve_template_id
 from manual_to_slides.integrations.gamma_pipeline import GammaBatchPipeline, discover_lessons
@@ -61,6 +62,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--list-themes",
         action="store_true",
         help="List available Gamma themes and exit",
+    )
+    parser.add_argument(
+        "--insert-warmup-notes",
+        action="store_true",
+        help="Insert each lesson's manual opening block (0–5 min) into slide 3 speaker notes",
+    )
+    parser.add_argument(
+        "--normalize-notes-on-export",
+        action="store_true",
+        help="After Gamma export, move Chinese/helper text into speaker notes (offline edit)",
     )
     parser.add_argument(
         "--normalize-notes",
@@ -119,6 +130,21 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     api_key = os.getenv("GAMMA_API_KEY", "")
 
+    if args.insert_warmup_notes:
+        try:
+            input_path = resolve_input_docx(args.input)
+            lessons = _parse_lessons(args.lessons, input_path)
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        updated = insert_warmup_notes_batch(input_path, args.output_dir, lessons)
+        if not updated:
+            print("Error: no matching PPTX files found.", file=sys.stderr)
+            return 1
+        for path in updated:
+            print(f"Warm-up notes inserted: {path}")
+        return 0
+
     if args.normalize_notes:
         target = process_pptx(args.normalize_notes)
         print(f"Normalized speaker notes: {target}")
@@ -152,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
             mode=args.mode,
             template_gamma_id=_template_id_from_args(args),
             theme_id=args.theme_id or os.getenv("GAMMA_THEME_ID"),
+            post_process_notes=args.normalize_notes_on_export,
         )
         print(pipeline.preview(input_path, args.preview_lesson))
         return 0
@@ -183,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
             mode=args.mode,
             template_gamma_id=template_id,
             theme_id=args.theme_id or os.getenv("GAMMA_THEME_ID"),
+            post_process_notes=args.normalize_notes_on_export,
         ).run(input_path, lessons)
     except (ValueError, GammaAPIError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

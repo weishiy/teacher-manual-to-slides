@@ -20,6 +20,7 @@ _WRITING_NOTES = "写三句：老师巡视，只示范，不指出错误。"
 
 def get_lesson_supplements(lesson_number: int) -> SupplementMap:
     builders = {
+        1: _lesson_1,
         2: _lesson_2,
         3: _lesson_3,
         4: _lesson_4,
@@ -115,6 +116,38 @@ def _lesson_2() -> SupplementMap:
             "keywords": ["pen", "table", "bag", "shop", "writing"],
         },
         (115, 120): _CLOSING,
+    }
+
+
+def _lesson_1() -> SupplementMap:
+    return {
+        (75, 90): {
+            "title": "微故事强化",
+            "student_lines": [
+                "I am in the room.",
+                "The cup is on the table.",
+                "It is a cup of tea.",
+                "You are here with me.",
+            ],
+            "teacher_notes": "老师慢速朗读一遍。学生只听，然后跟读，然后复述。",
+            "keywords": ["room", "cup", "table", "tea"],
+        },
+        (90, 105): {
+            "title": "阅读识别视觉强化",
+            "student_lines": [
+                "I am in the room.",
+                "The cup is on the table.",
+                "It is not big.",
+            ],
+            "teacher_notes": "Circle these words: the / is / in / on / at. Write each word three times.",
+            "keywords": ["room", "cup", "table"],
+        },
+        (115, 120): {
+            "title": "情绪锁定强化信心收尾",
+            "student_lines": ["We are here.", "See you in the next class."],
+            "teacher_notes": "老师（中文，温和）：“你今天说得很好。下次见。”",
+            "keywords": ["classroom", "confidence"],
+        },
     }
 
 

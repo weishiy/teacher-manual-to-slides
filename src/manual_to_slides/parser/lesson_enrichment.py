@@ -31,19 +31,13 @@ def _merge_supplements(
         student_text = "\n".join(student_lines).strip()
         existing = blocks_by_key.get(key)
 
-        if existing and existing.slides:
-            slide = existing.slides[0]
-            if student_text and not slide.student_text.strip():
-                slide.student_text = student_text
-            if teacher_notes and not slide.teacher_notes.strip():
-                slide.teacher_notes = teacher_notes
-            if keywords:
-                slide.keywords = keywords
+        if existing is None:
             continue
 
-        if existing and not existing.slides:
+        if not existing.slides:
+            label = existing.label
             blocks_by_key[key] = TimeBlock(
-                label=existing.label,
+                label=label,
                 start_min=existing.start_min,
                 end_min=existing.end_min,
                 title=title,
@@ -53,30 +47,20 @@ def _merge_supplements(
                         student_text=student_text,
                         teacher_notes=teacher_notes,
                         keywords=keywords,
-                        time_block=existing.label,
+                        time_block=label,
                         slide_index=1,
                     )
                 ],
             )
             continue
 
-        label = f"{start_min}-{end_min} minutes"
-        blocks_by_key[key] = TimeBlock(
-            label=label,
-            start_min=start_min,
-            end_min=end_min,
-            title=title,
-            slides=[
-                SlideContent(
-                    title=title,
-                    student_text=student_text,
-                    teacher_notes=teacher_notes,
-                    keywords=keywords,
-                    time_block=label,
-                    slide_index=1,
-                )
-            ],
-        )
+        slide = existing.slides[0]
+        if student_text and not slide.student_text.strip():
+            slide.student_text = student_text
+        if teacher_notes and not slide.teacher_notes.strip():
+            slide.teacher_notes = teacher_notes
+        if keywords:
+            slide.keywords = keywords
 
     merged_blocks = sorted(blocks_by_key.values(), key=lambda block: block.start_min)
     return Lesson(number=lesson.number, title=lesson.title, time_blocks=merged_blocks)

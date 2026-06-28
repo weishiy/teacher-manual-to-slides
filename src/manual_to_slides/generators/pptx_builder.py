@@ -10,7 +10,7 @@ from pptx.util import Inches, Pt
 
 from manual_to_slides.generators.slide_format import (
     extract_overview,
-    format_time_header,
+    format_time_block_for_notes,
     split_student_lines,
 )
 from manual_to_slides.models import Lesson, SlideContent
@@ -157,10 +157,10 @@ class PptxBuilder:
 
         self._add_paragraph(
             tf,
-            "今天我们学什么？ — Lesson Goals",
+            "Lesson Goals",
             size=28,
             bold=True,
-            font=self.FONT_HEADER,
+            font=self.FONT_EN,
             align=PP_ALIGN.CENTER,
             first=True,
         )
@@ -168,6 +168,7 @@ class PptxBuilder:
         notes = slide.notes_slide.notes_text_frame
         notes.text = "\n".join(
             [
+                "今天我们学什么？",
                 f"目标：{overview['goal']}",
                 f"主题：{overview['theme']}",
                 f"Subtitle: {overview['subtitle']}",
@@ -189,30 +190,22 @@ class PptxBuilder:
         tf = box.text_frame
         tf.word_wrap = True
         tf.clear()
+        tf.vertical_anchor = MSO_ANCHOR.MIDDLE
 
-        header = format_time_header(block.start_min, block.end_min, content.title)
-        self._add_paragraph(
-            tf,
-            header,
-            size=18,
-            bold=True,
-            font=self.FONT_HEADER,
-            space_after=16,
-            first=True,
-        )
-        self._add_paragraph(tf, " ", size=6, space_after=10, first=False)
-        self._add_paragraph(tf, " ", size=6, space_after=12, first=False)
+        if not english:
+            english = [" "]
 
         for idx, line in enumerate(english):
             self._add_paragraph(
                 tf,
                 line,
-                size=32 if len(english) <= 4 else 28,
+                size=36 if len(english) == 1 else (32 if len(english) <= 4 else 28),
                 bold=False,
                 font=self.FONT_EN,
                 space_before=8 if idx else 0,
                 space_after=14,
-                first=False,
+                align=PP_ALIGN.CENTER,
+                first=idx == 0,
             )
 
         if has_image:
@@ -221,7 +214,8 @@ class PptxBuilder:
         notes = slide.notes_slide.notes_text_frame
         notes.text = "\n".join(
             [
-                f"Time block: {block.label}",
+                format_time_block_for_notes(block.start_min, block.end_min, content.title),
+                "[ 🔊 normal ] [ 🐢 slower ]",
                 f"Keywords: {', '.join(content.keywords) if content.keywords else 'n/a'}",
                 "",
                 content.teacher_notes or "(No teacher notes provided.)",

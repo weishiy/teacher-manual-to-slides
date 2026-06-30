@@ -8,6 +8,10 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from manual_to_slides.generators.pptx_notes_processor import process_pptx
+from manual_to_slides.generators.pptx_audio_inserter import (
+    count_embedded_media,
+    insert_lesson_audio_batch,
+)
 from manual_to_slides.generators.warmup_notes_inserter import insert_warmup_notes_batch
 from manual_to_slides.integrations.gamma_client import GammaAPIError, GammaClient
 from manual_to_slides.integrations.gamma_urls import parse_gamma_doc_url, resolve_template_id
@@ -67,6 +71,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--insert-warmup-notes",
         action="store_true",
         help="Insert each lesson's manual opening block (0–5 min) into slide 3 speaker notes",
+    )
+    parser.add_argument(
+        "--insert-audio",
+        action="store_true",
+        help="Embed normal/slow MP3 audio icons for sentences marked with 🔊 🐢",
+    )
+    parser.add_argument(
+        "--audio-dir",
+        default="data/input/audio",
+        help="Root folder for pre-recorded MP3 files (Lesson N/*.mp3) with --insert-audio",
+    )
+    parser.add_argument(
+        "--audio-poster",
+        help="PNG poster frame for audio icons (default: data/assets/speaker_icon.png)",
+    )
+    parser.add_argument(
+        "--no-tts",
+        action="store_true",
+        help="With --insert-audio, only use existing MP3 files; do not generate speech",
     )
     parser.add_argument(
         "--normalize-notes-on-export",
@@ -143,6 +166,39 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         for path in updated:
             print(f"Warm-up notes inserted: {path}")
+        return 0
+
+    if args.insert_audio:
+        try:
+            if args.lessons.lower() == "all":
+                input_path = resolve_input_docx(args.input)
+                lessons = _parse_lessons(args.lessons, input_path)
+            else:
+                lessons = [
+                    int(part.strip())
+                    for part in args.lessons.split(",")
+                    if part.strip()
+                ]
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        try:
+            results = insert_lesson_audio_batch(
+                args.output_dir,
+                args.audio_dir,
+                lessons,
+                poster_path=args.audio_poster,
+                use_tts=not args.no_tts,
+            )
+        except FileNotFoundError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        if not results:
+            print("Error: no matching PPTX files found.", file=sys.stderr)
+            return 1
+        for path, count in results:
+            media = count_embedded_media(path)
+            print(f"Audio inserted ({count} new clips, {media} total icons): {path}")
         return 0
 
     if args.normalize_notes:

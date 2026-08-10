@@ -35,6 +35,13 @@ class Lesson:
     number: int
     title: str
     time_blocks: list[TimeBlock] = field(default_factory=list)
+    theme: str = ""
+    subtitle: str = ""
+    hf_words: str = ""
+    pattern_lines: list[str] = field(default_factory=list)
+    source_format: str = "manual"
+    slide_lines: list[list[str]] = field(default_factory=list)
+    slide_labels: list[str] = field(default_factory=list)
 
     @property
     def slides(self) -> list[SlideContent]:

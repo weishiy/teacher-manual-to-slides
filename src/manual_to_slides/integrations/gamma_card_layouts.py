@@ -161,7 +161,9 @@ def build_standard_lesson_cards(lesson: Lesson) -> list[str]:
     hf_lines = _hf_words_lines(overview["hf_words"])
     hf_display = " / ".join(hf_lines) if hf_lines else "the / a / in / on / at / to / of"
     patterns = _core_patterns(lesson.number)
-    subtitle = _lesson_subtitle(lesson.number)
+    if lesson.pattern_lines:
+        patterns = lesson.pattern_lines
+    subtitle = lesson.subtitle or _lesson_subtitle(lesson.number)
     blocks = sorted(lesson.time_blocks, key=lambda item: item.start_min)
     by_start = {block.start_min: block for block in blocks}
     used: set[int] = set()
@@ -385,10 +387,154 @@ def build_standard_lesson_cards(lesson: Lesson) -> list[str]:
 
 
 def build_lesson_1_cards(lesson: Lesson) -> list[str]:
-    return build_standard_lesson_cards(lesson)
+    return build_lesson_cards(lesson) or build_standard_lesson_cards(lesson)
 
 
 def build_lesson_cards(lesson: Lesson) -> list[str] | None:
+    if lesson.source_format == "course_txt" and lesson.slide_lines:
+        return build_course_txt_cards(lesson)
     if 1 <= lesson.number <= 10:
         return build_standard_lesson_cards(lesson)
     return None
+
+
+def build_course_txt_cards(lesson: Lesson) -> list[str]:
+    """Build 14 Gamma cards directly from Course1-10.txt slide lines."""
+    specs = _course_txt_slide_specs()
+    cards: list[str] = []
+    for index, lines in enumerate(lesson.slide_lines):
+        spec = specs[index] if index < len(specs) else specs[-1]
+        cards.append(
+            _card(
+                spec["title"],
+                lines,
+                spec.get("notes", []),
+                layout=spec.get("layout"),
+                image=spec.get("image", ""),
+            )
+        )
+    return cards
+
+
+def _course_txt_slide_specs() -> list[dict]:
+    return [
+        {
+            "title": "CARD 1 — Title Slide",
+            "notes": ["Foundation Level · 2 Hours", "ESL FOUNDATION"],
+            "layout": [
+                "Keep only the lesson title and subtitle on the visible slide.",
+                "DELETE duration badges and helper labels from the slide body.",
+            ],
+            "image": "welcoming ESL classroom",
+        },
+        {
+            "title": "CARD 2 — Lesson Goals",
+            "notes": ["Move all Chinese and explanatory English to speaker notes."],
+            "layout": [
+                "KEEP Core Structures and High-Frequency Words on the slide.",
+                "DELETE empty boxes and helper sentences from the visible slide.",
+            ],
+            "image": "simple English sentence patterns on a classroom board",
+        },
+        {
+            "title": "CARD 3 — Warm-up",
+            "layout": [
+                "ONLY the English practice sentence(s) on the slide.",
+                "Maximum 6 English lines; shorten or wrap if needed.",
+                "DELETE time headers, subtitles, and all Chinese.",
+            ],
+            "image": "welcoming ESL classroom warm-up",
+        },
+        {
+            "title": "CARD 4 — Language Build",
+            "layout": [
+                "ONLY English practice sentences on the slide.",
+                "DELETE section titles and teaching explanations.",
+            ],
+            "image": "students listening in classroom",
+        },
+        {
+            "title": "CARD 5 — Structure Practice",
+            "layout": [
+                "ONLY the English example sentences on the slide.",
+                "DELETE teaching explanations.",
+            ],
+            "image": "students practicing sentence patterns",
+        },
+        {
+            "title": "CARD 6 — Word / Phrase Practice",
+            "layout": [
+                "KEEP target words and example sentences.",
+                "DELETE explanatory paragraphs.",
+            ],
+            "image": "cup, tea, bag, door, classroom objects",
+        },
+        {
+            "title": "CARD 7 — Q&A",
+            "layout": [
+                "ONLY the English Q&A example sentences on the slide.",
+                "DELETE drill instructions.",
+            ],
+            "image": "teacher asking questions in classroom",
+        },
+        {
+            "title": "CARD 8 — Review",
+            "layout": [
+                "ONLY the summary English sentences on the slide.",
+                "DELETE progress paragraphs.",
+            ],
+            "image": "students reading together confidently",
+        },
+        {
+            "title": "CARD 9 — Break Time",
+            "notes": ["Break — 5–10 minutes", "Encourage light English conversation."],
+            "layout": [
+                "ONLY the words 'Break Time' on the slide.",
+                "DELETE helper text from the visible slide.",
+            ],
+            "image": "relaxed classroom break",
+        },
+        {
+            "title": "CARD 10 — Situational Practice",
+            "layout": [
+                "ONLY the English practice lines on the slide — one line per question or sentence.",
+                "Do NOT use scene headers like 'At the Shop' or two-column dialogue layouts.",
+                "Move dialogue context to speaker notes.",
+            ],
+            "image": "real-life English conversation scene",
+        },
+        {
+            "title": "CARD 11 — Integration",
+            "layout": [
+                "ONLY the integrated English sentences on the slide.",
+                "DELETE teaching instructions.",
+            ],
+            "image": "simple story scene matching lesson vocabulary",
+        },
+        {
+            "title": "CARD 12 — Reading",
+            "notes": ["Circle target words. Write each word three times."],
+            "layout": [
+                "ONLY the reading sentences on the slide.",
+                "Move circle/write instructions to speaker notes.",
+            ],
+            "image": "large print English reading handout",
+        },
+        {
+            "title": "CARD 13 — Writing",
+            "layout": [
+                "ONLY the fill-in-the-blank lines on the slide.",
+                "DELETE encouragement paragraphs.",
+            ],
+            "image": "student writing simple English sentences",
+        },
+        {
+            "title": "CARD 14 — Closing",
+            "notes": ["老师（中文，温和）：“你今天说得很好。下次见。”"],
+            "layout": [
+                "ONLY the closing English lines on the slide.",
+                "DELETE recap boxes and celebration blocks.",
+            ],
+            "image": "happy confident ESL students at end of class",
+        },
+    ]

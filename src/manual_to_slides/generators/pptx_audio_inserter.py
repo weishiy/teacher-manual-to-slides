@@ -29,6 +29,10 @@ from manual_to_slides.generators.sentence_audio import (
     lesson_audio_dir,
     resolve_audio_pair,
     split_practice_sentences,
+    spoken_sentence,
+    audio_cache_slug,
+    default_tts_voice,
+    voice_for_sentence,
     strip_audio_markers_from_text,
 )
 
@@ -38,6 +42,98 @@ DEFAULT_POSTER = (
 AUDIO_ICON = Inches(0.34)
 ICON_GAP = Inches(0.05)
 PAIR_GAP = Inches(0.42)
+
+_MEDIA_SHA1_PATCHED = False
+
+
+def _patch_media_sha1_lookup() -> None:
+    """Skip non-media package parts that break python-pptx dedup lookup."""
+    global _MEDIA_SHA1_PATCHED
+    if _MEDIA_SHA1_PATCHED:
+        return
+    from pptx.package import _MediaParts
+
+    def _find_by_sha1(self, sha1):
+        for media_part in self:
+            if not hasattr(media_part, "sha1"):
+                continue
+            if media_part.sha1 == sha1:
+                return media_part
+        return None
+
+    _MediaParts._find_by_sha1 = _find_by_sha1
+    _MEDIA_SHA1_PATCHED = True
+
+
+def _remove_shape(shape) -> None:
+    element = shape._element
+    element.getparent().remove(element)
+
+
+_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+
+def _resolve_rel_target(rels_path: str, target: str) -> str:
+    if target.startswith("/"):
+        return target.lstrip("/")
+    base_dir = rels_path.rsplit("/", 1)[0]
+    if base_dir.endswith("_rels"):
+        base_dir = base_dir[: -len("_rels")]
+    parts: list[str] = []
+    for part in f"{base_dir}/{target}".replace("\\", "/").split("/"):
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(part)
+    return "/".join(parts)
+
+
+def _purge_orphan_media_rels(path: Path) -> None:
+    """Remove relationship entries that point at missing ``ppt/media`` parts."""
+    import io
+    from xml.etree import ElementTree as ET
+
+    with zipfile.ZipFile(path, "r") as zin:
+        names = set(zin.namelist())
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zout:
+            for info in zin.infolist():
+                data = zin.read(info.filename)
+                if info.filename.endswith(".rels") and b"media/" in data:
+                    root = ET.fromstring(data)
+                    changed = False
+                    for rel in list(root.findall(f"{{{_REL_NS}}}Relationship")):
+                        target = rel.get("Target", "")
+                        if "media/" not in target.replace("\\", "/"):
+                            continue
+                        resolved = _resolve_rel_target(info.filename, target)
+                        if resolved not in names:
+                            root.remove(rel)
+                            changed = True
+                    if changed:
+                        data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+                zout.writestr(info, data)
+        path.write_bytes(buffer.getvalue())
+
+
+def _purge_zip_mp3(path: Path) -> None:
+    """Drop orphaned MP3 parts left in the package after shape removal."""
+    import io
+
+    with zipfile.ZipFile(path, "r") as zin:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zout:
+            for info in zin.infolist():
+                if info.filename.startswith("ppt/media/") and info.filename.lower().endswith(
+                    ".mp3"
+                ):
+                    continue
+                zout.writestr(info, zin.read(info.filename))
+        path.write_bytes(buffer.getvalue())
+    _purge_orphan_media_rels(path)
 
 
 def _count_zip_mp3(path: Path) -> int:
@@ -53,12 +149,24 @@ def _find_cache_pptx(output_dir: Path, lesson_number: int) -> Path | None:
     cache_dir = output_dir / "_original_cache"
     if not cache_dir.is_dir():
         return None
-    matches = sorted(cache_dir.glob(f"lesson_{lesson_number}_*.pptx"))
-    return matches[0] if matches else None
+    candidates = [cache_dir / f"lesson_{lesson_number}_original.pptx"]
+    candidates.extend(
+        sorted(
+            path
+            for path in cache_dir.glob(f"lesson_{lesson_number}_*.pptx")
+            if path not in candidates
+        )
+    )
+    for path in candidates:
+        if not path.is_file() or _count_zip_mp3(path) > 0:
+            continue
+        return path
+    return None
 
 
 def _probe_media_insert(path: Path, mp3_path: Path, poster: Path) -> bool:
     """Return True when add_movie fails because the package media index is corrupt."""
+    _patch_media_sha1_lookup()
     probe_path = path.with_suffix(".media-probe.pptx")
     shutil.copy2(path, probe_path)
     try:
@@ -81,13 +189,41 @@ def _probe_media_insert(path: Path, mp3_path: Path, poster: Path) -> bool:
         probe_path.unlink(missing_ok=True)
 
 
+def _media_package_looks_corrupt(embedded: int, zip_mp3: int) -> bool:
+    if zip_mp3 > embedded:
+        return True
+    if embedded == zip_mp3 or embedded == zip_mp3 * 2:
+        return False
+    return True
+
+
 def _media_insertion_blocked(path: Path, *, mp3_path: Path, poster: Path) -> bool:
+    _patch_media_sha1_lookup()
     zip_mp3 = _count_zip_mp3(path)
     if zip_mp3 == 0:
         return False
-    if count_embedded_media(path) == 0:
+    embedded = count_embedded_media(path)
+    if embedded == 0:
         return True
-    return _probe_media_insert(path, mp3_path, poster)
+    if _media_package_looks_corrupt(embedded, zip_mp3):
+        return _probe_media_insert(path, mp3_path, poster)
+    return False
+
+
+def strip_embedded_audio(pptx_path: str | Path) -> Path:
+    """Remove embedded audio icon shapes and orphaned MP3 package parts."""
+    path = Path(pptx_path)
+    temp = path.with_suffix(".audio-stripped.pptx")
+    presentation = Presentation(str(path))
+    for slide in presentation.slides:
+        for shape in list(slide.shapes):
+            if _is_audio_icon(shape):
+                _remove_shape(shape)
+    presentation.save(str(temp))
+    _purge_zip_mp3(temp)
+    shutil.copy2(temp, path)
+    temp.unlink(missing_ok=True)
+    return path
 
 
 def _reset_pptx_from_cache(target: Path, cache: Path) -> None:
@@ -150,23 +286,57 @@ def _iter_text_shapes(shapes):
             yield shape
 
 
-def _audio_zone(shape) -> tuple[Emu, Emu, Emu, Emu]:
-    left = shape.left + shape.width - (AUDIO_ICON * 2 + ICON_GAP + Inches(0.1))
-    top = shape.top
-    right = shape.left + shape.width + Inches(0.2)
-    bottom = shape.top + PAIR_GAP * 8
-    return left, top, right, bottom
+def _is_audio_icon(shape) -> bool:
+    return getattr(shape, "media_type", None) is not None or bool(
+        shape.name and shape.name.lower().endswith(".mp3")
+    )
 
 
-def _shape_audio_count(slide, shape) -> int:
-    left, top, right, bottom = _audio_zone(shape)
-    count = 0
+def _shape_audio_column_left(shape) -> Emu:
+    return shape.left + shape.width - (AUDIO_ICON * 2 + ICON_GAP)
+
+
+def _row_has_audio_pair(
+    slide,
+    *,
+    base_left: Emu,
+    row_top: Emu,
+    tolerance: Emu,
+) -> bool:
+    normal_left = base_left
+    slow_left = base_left + AUDIO_ICON + ICON_GAP
+    has_normal = False
+    has_slow = False
     for candidate in slide.shapes:
-        if getattr(candidate, "media_type", None) is None:
+        if not _is_audio_icon(candidate):
             continue
-        if left <= candidate.left <= right and top <= candidate.top <= bottom:
-            count += 1
-    return count
+        if abs(candidate.top - row_top) > tolerance:
+            continue
+        if abs(candidate.left - normal_left) <= tolerance:
+            has_normal = True
+        elif abs(candidate.left - slow_left) <= tolerance:
+            has_slow = True
+    return has_normal and has_slow
+
+
+def _shape_audio_count(slide, shape, *, max_rows: int = 32) -> int:
+    """Count consecutive audio rows aligned with one text shape."""
+    base_left = _shape_audio_column_left(shape)
+    base_top = shape.top
+    tolerance = Inches(0.02)
+    rows_found = 0
+    for row in range(max_rows):
+        row_top = base_top + PAIR_GAP * row
+        if _row_has_audio_pair(
+            slide,
+            base_left=base_left,
+            row_top=row_top,
+            tolerance=tolerance,
+        ):
+            rows_found += 1
+        else:
+            break
+    return rows_found * 2
 
 
 def _shape_audio_start_row(slide, shape) -> int:
@@ -186,10 +356,15 @@ def _resolve_pair(
     if use_tts:
         pair = find_existing_pair(sentence, lesson_dir)
         if pair:
-            normal, _slow = pair
-            slow = ensure_slow_mp3(
-                normal, slow_cache_dir, rate=slow_playback_rate
-            )
+            normal, slow = pair
+            if slow.resolve() != normal.resolve():
+                return normal, slow
+            slow = finalize_audio_pair(
+                normal,
+                key=audio_cache_slug(sentence),
+                slow_cache_dir=slow_cache_dir,
+                slow_playback_rate=slow_playback_rate,
+            )[1]
             return normal, slow
     else:
         pair = resolve_audio_pair(
@@ -203,18 +378,23 @@ def _resolve_pair(
 
     if not use_tts:
         return None
-    normal, _slow = generate_sentence_pair(
-        sentence,
+    spoken = spoken_sentence(sentence)
+    if not spoken:
+        return None
+    normal, slow = generate_sentence_pair(
+        spoken,
         lesson_dir,
-        voice=voice,
+        voice=voice_for_sentence(sentence, default_voice=voice),
         slow_rate=slow_rate,
-        slug=hash_slug(sentence),
+        slug=audio_cache_slug(sentence),
+        slow_cache_dir=slow_cache_dir,
+        slow_playback_rate=slow_playback_rate,
     )
-    slow = ensure_slow_mp3(normal, slow_cache_dir, rate=slow_playback_rate)
     return normal, slow
 
 
 def _add_audio_icon(slide, mp3_path: Path, *, left: Emu, top: Emu, poster: Path):
+    _patch_media_sha1_lookup()
     return slide.shapes.add_movie(
         str(mp3_path),
         left,
@@ -247,7 +427,7 @@ def _insert_shape_audio(
         return 0
 
     added = 0
-    base_left = shape.left + shape.width - (AUDIO_ICON * 2 + ICON_GAP)
+    base_left = _shape_audio_column_left(shape)
     base_top = shape.top
     row = start_row
 
@@ -263,6 +443,7 @@ def _insert_shape_audio(
         )
         if pair is None:
             missing.append(sentence)
+            row += 1
             continue
         normal, slow = pair
         top = base_top + PAIR_GAP * row
@@ -282,6 +463,70 @@ def _insert_shape_audio(
     return added
 
 
+def _mp3_matches_sentence(mp3_name: str, sentence: str) -> bool:
+    spoken = spoken_sentence(sentence)
+    if not spoken:
+        return False
+    digest = audio_cache_slug(sentence).rsplit("_", 1)[-1]
+    return digest in mp3_name.lower()
+
+
+def _row_audio_shapes(slide, shape, row: int) -> list:
+    base_left = _shape_audio_column_left(shape)
+    base_top = shape.top + PAIR_GAP * row
+    tolerance = Inches(0.02)
+    normal_left = base_left
+    slow_left = base_left + AUDIO_ICON + ICON_GAP
+    matches = []
+    for candidate in slide.shapes:
+        if not _is_audio_icon(candidate):
+            continue
+        if abs(candidate.top - base_top) > tolerance:
+            continue
+        if abs(candidate.left - normal_left) <= tolerance or abs(
+            candidate.left - slow_left
+        ) <= tolerance:
+            matches.append(candidate)
+    return matches
+
+
+def _remove_shape_audio_row(slide, shape, row: int) -> None:
+    for icon in _row_audio_shapes(slide, shape, row):
+        _remove_shape(icon)
+
+
+def _repair_mismatched_shape_audio(slide, shape, sentences: list[str]) -> None:
+    for row, sentence in enumerate(sentences):
+        icons = _row_audio_shapes(slide, shape, row)
+        if not icons:
+            continue
+        if any(_mp3_matches_sentence(icon.name, sentence) for icon in icons):
+            continue
+        _remove_shape_audio_row(slide, shape, row)
+
+
+def _practice_sentences_from_shape(shape) -> list[str]:
+    """Prefer one sentence per paragraph when a shape uses line breaks."""
+    text = shape.text.strip()
+    if not text:
+        return []
+
+    if hasattr(shape, "text_frame"):
+        paragraphs = [paragraph.text.strip() for paragraph in shape.text_frame.paragraphs]
+        paragraphs = [paragraph for paragraph in paragraphs if paragraph]
+        if len(paragraphs) > 1:
+            sentences: list[str] = []
+            for paragraph in paragraphs:
+                if not _shape_needs_marker_line(paragraph):
+                    continue
+                parts = split_practice_sentences(paragraph)
+                sentences.extend(parts if parts else [paragraph])
+            if sentences:
+                return sentences
+
+    return split_practice_sentences(text)
+
+
 def _sentences_for_shape(shape, all_shapes) -> list[str]:
     text = shape.text.strip()
     if not text or _shape_is_marker_only(text):
@@ -297,7 +542,7 @@ def _sentences_for_shape(shape, all_shapes) -> list[str]:
     if not _shape_needs_marker_line(text):
         return []
 
-    return split_practice_sentences(text)
+    return _practice_sentences_from_shape(shape)
 
 
 def insert_pptx_audio(
@@ -315,6 +560,7 @@ def insert_pptx_audio(
     output_path: str | Path | None = None,
 ) -> tuple[Path, int]:
     """Embed normal/slow MP3 icons for each marked sentence on middle slides."""
+    _patch_media_sha1_lookup()
     source = Path(pptx_path)
     target = Path(output_path) if output_path else source
     audio_dir = Path(audio_dir)
@@ -326,7 +572,7 @@ def insert_pptx_audio(
         Path(poster_path) if poster_path else None,
         use_emoji_icons=use_emoji_icons and poster_path is None,
     )
-    voice = voice or os.getenv("TTS_VOICE", "en-US-AriaNeural")
+    voice = voice or default_tts_voice()
 
     lesson_match = re.search(
         r"(?:lesson_(\d+)_|Lesson\s+(\d+)\s)", source.name, re.IGNORECASE
@@ -338,7 +584,9 @@ def insert_pptx_audio(
         source, mp3_path=sample_mp3, poster=normal_poster
     ):
         cache = _find_cache_pptx(source.parent, lesson_number) if lesson_number else None
-        if cache:
+        if cache and not _media_insertion_blocked(
+            cache, mp3_path=sample_mp3, poster=normal_poster
+        ):
             print(
                 f"  Resetting corrupt media package from cache: {source.name}",
                 file=__import__("sys").stderr,
@@ -346,9 +594,11 @@ def insert_pptx_audio(
             _reset_pptx_from_cache(source, cache)
         else:
             print(
-                f"  Warning: {source.name} has corrupt embedded media and no cache copy.",
+                f"  Stripping corrupt embedded audio before re-insert: {source.name}",
                 file=__import__("sys").stderr,
             )
+            strip_embedded_audio(source)
+            apply_lesson_slide_enhancements(source)
 
     apply_lesson_slide_enhancements(source)
     presentation = Presentation(str(source))
@@ -365,6 +615,7 @@ def insert_pptx_audio(
             sentences = _sentences_for_shape(shape, shapes)
             if not sentences:
                 continue
+            _repair_mismatched_shape_audio(slide, shape, sentences)
             if skip_existing:
                 existing = _shape_audio_count(slide, shape)
                 expected = len(sentences) * 2
@@ -406,6 +657,16 @@ def insert_pptx_audio(
     return target, total_added
 
 
+def snapshot_lesson_cache(pptx_path: str | Path, output_dir: str | Path) -> Path:
+    """Keep a clean pre-audio copy for corrupt-package recovery."""
+    source = Path(pptx_path)
+    cache_dir = Path(output_dir) / "_original_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    target = cache_dir / source.name
+    shutil.copy2(source, target)
+    return target
+
+
 def find_lesson_pptx(output_dir: Path, lesson_number: int) -> Path | None:
     matches = sorted(output_dir.glob(f"lesson_{lesson_number}_*.pptx"))
     if matches:
@@ -437,7 +698,7 @@ def count_embedded_media(pptx_path: str | Path) -> int:
     count = 0
     for slide in presentation.slides:
         for shape in slide.shapes:
-            if getattr(shape, "media_type", None) is not None:
+            if _is_audio_icon(shape):
                 count += 1
     return count
 

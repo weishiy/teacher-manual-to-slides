@@ -6,14 +6,15 @@ from pathlib import Path
 from docx import Document
 
 from manual_to_slides.integrations.gamma_client import GammaClient, GammaGenerationResult
+from manual_to_slides.parser import get_docx_parser
 from manual_to_slides.integrations.gamma_content import (
+    discover_lesson_numbers,
     estimate_num_cards,
     lesson_to_gamma_text,
     lesson_to_template_prompt,
     sanitize_filename,
 )
 from manual_to_slides.integrations.gamma_urls import is_api_gamma_id, resolve_template_id
-from manual_to_slides.parser.docx_parser import DocxParser
 from manual_to_slides.generators.pptx_notes_processor import process_pptx
 from manual_to_slides.utils.text import normalize_whitespace
 
@@ -48,6 +49,7 @@ class GammaBatchPipeline:
         poll_interval: float = 5.0,
         poll_timeout: float = 600.0,
         post_process_notes: bool = False,
+        reference_pptx: str | Path | None = None,
     ) -> None:
         self.client = GammaClient(api_key)
         self.output_dir = Path(output_dir)
@@ -58,11 +60,12 @@ class GammaBatchPipeline:
         self.poll_interval = poll_interval
         self.poll_timeout = poll_timeout
         self.post_process_notes = post_process_notes
+        self.reference_pptx = Path(reference_pptx) if reference_pptx else Path("data/input/Lesson 1.pptx")
 
     def run(self, docx_path: str | Path, lesson_numbers: list[int]) -> GammaBatchResult:
         docx_path = Path(docx_path)
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        parser = DocxParser(docx_path)
+        parser = get_docx_parser(docx_path)
 
         items: list[GammaBatchItemResult] = []
         for lesson_number in lesson_numbers:
@@ -88,7 +91,7 @@ class GammaBatchPipeline:
         return GammaBatchResult(items=items)
 
     def preview(self, docx_path: str | Path, lesson_number: int) -> str:
-        lesson = DocxParser(docx_path).parse_lesson(lesson_number)
+        lesson = get_docx_parser(docx_path).parse_lesson(lesson_number)
         if self.mode == "template":
             return lesson_to_template_prompt(lesson)
         return lesson_to_gamma_text(lesson)
@@ -101,7 +104,10 @@ class GammaBatchPipeline:
                 )
             if not is_api_gamma_id(self.template_gamma_id):
                 resolve_template_id(template_id=self.template_gamma_id)
-            prompt = lesson_to_template_prompt(lesson)
+            prompt = lesson_to_template_prompt(
+                lesson,
+                reference_pptx=str(self.reference_pptx),
+            )
             return self.client.create_from_template(
                 prompt,
                 self.template_gamma_id,
@@ -144,6 +150,9 @@ class GammaBatchPipeline:
 
 
 def discover_lessons(docx_path: str | Path) -> list[int]:
+    parser = get_docx_parser(docx_path)
+    if hasattr(parser, "lesson_numbers"):
+        return parser.lesson_numbers()
     paragraphs = [
         normalize_whitespace(p.text) for p in Document(str(docx_path)).paragraphs
     ]

@@ -7,7 +7,7 @@ from manual_to_slides.generators.audio_generator import AudioGenerator
 from manual_to_slides.generators.image_fetcher import ImageFetcher
 from manual_to_slides.generators.pptx_builder import PptxBuilder
 from manual_to_slides.models import Lesson
-from manual_to_slides.parser.docx_parser import DocxParser
+from manual_to_slides.parser import get_docx_parser
 
 
 @dataclass
@@ -46,7 +46,7 @@ class LessonPipeline:
 
         lesson_dir.mkdir(parents=True, exist_ok=True)
 
-        parser = DocxParser(docx_path)
+        parser = get_docx_parser(docx_path)
         lesson = parser.parse_lesson(lesson_number)
         slides = lesson.slides
 

@@ -75,6 +75,26 @@ def clean_english_line(line: str) -> str:
 
 
 def extract_overview(lesson: Lesson) -> dict[str, str]:
+    if lesson.source_format == "course":
+        goals = {
+            1: "学会开口",
+            2: "学会说位置",
+            3: "学会说他/她",
+            4: "学会说我们/他们",
+            5: "学会提问和选择",
+            6: "学会表达日常生活",
+            7: "学会说我有/我能",
+            8: "学会说昨天",
+            9: "学会说明天和如果",
+            10: "学会综合表达",
+        }
+        return {
+            "goal": goals.get(lesson.number, "学会开口"),
+            "theme": lesson.theme or lesson.title,
+            "subtitle": lesson.subtitle or lesson.title,
+            "hf_words": lesson.hf_words or "the / a / in / on / at / to / of",
+        }
+
     all_student = "\n".join(slide.student_text for slide in lesson.slides)
     all_teacher = "\n".join(slide.teacher_notes for slide in lesson.slides)
     all_text = f"{all_student}\n{all_teacher}"

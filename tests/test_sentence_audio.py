@@ -103,6 +103,17 @@ def test_split_practice_sentences_handles_pipes_and_dialogue():
         "We go by bus.",
     ]
     assert split_practice_sentences("B:This is a pen.") == ["B:This is a pen."]
+    assert split_practice_sentences("A: What is this? B: Tea or Water.") == [
+        "A: What is this?",
+        "B: Tea or Water.",
+    ]
+
+
+def test_spoken_sentence_strips_dialogue_prefix():
+    from manual_to_slides.generators.sentence_audio import spoken_sentence
+
+    assert spoken_sentence("A: What is this?") == "What is this?"
+    assert spoken_sentence("B:Tea or Water.") == "Tea or Water."
 
 
 def test_find_existing_pair_by_slug(tmp_path: Path):
@@ -142,6 +153,80 @@ def test_atempo_filter():
     assert _atempo_filter(0.75) == "atempo=0.75"
 
 
+def test_tts_provider(monkeypatch):
+    from manual_to_slides.generators.sentence_audio import default_tts_voice, tts_provider
+
+    monkeypatch.delenv("TTS_PROVIDER", raising=False)
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    assert tts_provider() == "edge"
+
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+    monkeypatch.setenv("ELEVENLABS_VOICE_ID", "voice123")
+    assert tts_provider() == "elevenlabs"
+    assert default_tts_voice() == "voice123"
+
+    monkeypatch.setenv("TTS_PROVIDER", "edge")
+    assert tts_provider() == "edge"
+
+
+def test_voice_for_sentence_dialogue(monkeypatch):
+    from manual_to_slides.generators.sentence_audio import voice_for_sentence
+
+    monkeypatch.setenv("TTS_PROVIDER", "elevenlabs")
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+    monkeypatch.setenv("ELEVENLABS_VOICE_ID", "default-voice")
+    monkeypatch.setenv("ELEVENLABS_VOICE_ID_NZ_A", "nz-a")
+    monkeypatch.setenv("ELEVENLABS_VOICE_ID_NZ_B", "nz-b")
+
+    assert voice_for_sentence("Hello.") == "default-voice"
+    assert voice_for_sentence("A: What is this?") == "nz-a"
+    assert voice_for_sentence("B: Tea or water.") == "nz-b"
+
+
+def test_audio_cache_slug_includes_speaker():
+    from manual_to_slides.generators.sentence_audio import audio_cache_slug, hash_slug
+
+    spoken = "What is this?"
+    assert audio_cache_slug(f"A: {spoken}") != hash_slug(spoken)
+    assert audio_cache_slug("Hello.") == hash_slug("Hello.")
+
+
+def test_generate_elevenlabs_mp3(tmp_path: Path, monkeypatch):
+    from manual_to_slides.generators.sentence_audio import generate_elevenlabs_mp3
+
+    class FakeResponse:
+        content = b"fake-mp3"
+
+        @staticmethod
+        def raise_for_status():
+            return None
+
+    captured: dict = {}
+
+    def fake_post(url, **kwargs):
+        captured["url"] = url
+        captured["kwargs"] = kwargs
+        return FakeResponse()
+
+    monkeypatch.setattr(
+        "manual_to_slides.generators.sentence_audio.requests.post",
+        fake_post,
+    )
+
+    out = tmp_path / "hello.mp3"
+    generate_elevenlabs_mp3(
+        "Hello.",
+        out,
+        api_key="key123",
+        voice_id="voice456",
+        model_id="eleven_turbo_v2",
+    )
+    assert out.read_bytes() == b"fake-mp3"
+    assert captured["url"].endswith("/voice456")
+    assert captured["kwargs"]["headers"]["xi-api-key"] == "key123"
+    assert captured["kwargs"]["json"] == {"text": "Hello.", "model_id": "eleven_turbo_v2"}
+
+
 def test_resolve_audio_pair_uses_slow_cache(tmp_path: Path, monkeypatch):
     from manual_to_slides.generators.sentence_audio import resolve_audio_pair
 
@@ -165,4 +250,8 @@ def test_resolve_audio_pair_uses_slow_cache(tmp_path: Path, monkeypatch):
         slow_cache_dir=cache_dir,
         slow_playback_rate=0.75,
     )
-    assert pair == (mp3, cached)
+    assert pair is not None
+    normal, slow = pair
+    assert normal == mp3
+    assert slow.name.endswith("_slow.mp3")
+    assert slow.read_bytes() == b"slow"

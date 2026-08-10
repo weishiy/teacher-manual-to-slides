@@ -6,7 +6,7 @@ from pathlib import Path
 from pptx import Presentation
 
 from manual_to_slides.models import TimeBlock
-from manual_to_slides.parser.docx_parser import DocxParser
+from manual_to_slides.parser import get_docx_parser
 from manual_to_slides.utils.text import (
     find_best_lesson_index,
     find_next_lesson_index,
@@ -91,7 +91,7 @@ def insert_warmup_notes(
         raise ValueError(f"Could not infer lesson number from {pptx_path.name}")
     lesson_number = int(lesson_match.group(1) or lesson_match.group(2))
 
-    parser = DocxParser(docx_path)
+    parser = get_docx_parser(docx_path)
     lesson = parser.parse_lesson(lesson_number)
     opening_block = next(block for block in lesson.time_blocks if block.start_min == 0)
     raw_manual = extract_opening_block_raw(docx_path, lesson_number)

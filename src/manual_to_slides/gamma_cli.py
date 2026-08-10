@@ -12,6 +12,7 @@ from manual_to_slides.generators.pptx_audio_inserter import (
     count_embedded_media,
     insert_lesson_audio_batch,
 )
+from manual_to_slides.generators.speaker_notes_inserter import insert_speaker_notes_batch
 from manual_to_slides.generators.warmup_notes_inserter import insert_warmup_notes_batch
 from manual_to_slides.integrations.gamma_client import GammaAPIError, GammaClient
 from manual_to_slides.integrations.gamma_urls import parse_gamma_doc_url, resolve_template_id
@@ -31,7 +32,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Batch-generate lesson decks with the Gamma API."
     )
-    parser.add_argument("--input", "-i", help="Teacher manual .docx")
+    parser.add_argument(
+        "--reference-pptx",
+        default="data/input/Lesson 1.pptx",
+        help="Local PPTX used as the visual/style reference for Gamma template mode",
+    )
+    parser.add_argument(
+        "--input", "-i", help="Course content source (.txt, .docx)"
+    )
     parser.add_argument(
         "--output-dir",
         "-o",
@@ -66,6 +74,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--list-themes",
         action="store_true",
         help="List available Gamma themes and exit",
+    )
+    parser.add_argument(
+        "--insert-speaker-notes",
+        action="store_true",
+        help="Insert per-slide NOTES from Course1-10.txt into speaker notes",
     )
     parser.add_argument(
         "--insert-warmup-notes",
@@ -140,6 +153,22 @@ def resolve_input_docx(path: str | None) -> Path:
         raise FileNotFoundError(f"Input file not found: {candidate}")
 
     input_dir = Path("data/input")
+    txt_files = sorted(
+        list(input_dir.glob("Course*.txt")) + list(input_dir.glob("course*.txt")),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if txt_files:
+        return txt_files[0]
+
+    course_files = sorted(
+        list(input_dir.glob("Course*.docx")) + list(input_dir.glob("course*.docx")),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if course_files:
+        return course_files[0]
+
     docx_files = sorted(input_dir.glob("*.docx"), key=lambda p: p.stat().st_size, reverse=True)
     if not docx_files:
         raise FileNotFoundError("No .docx file found in data/input/")
@@ -152,6 +181,25 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     args = build_parser().parse_args(argv)
     api_key = os.getenv("GAMMA_API_KEY", "")
+
+    if args.insert_speaker_notes:
+        try:
+            input_path = resolve_input_docx(args.input)
+            lessons = _parse_lessons(args.lessons, input_path)
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        reports = insert_speaker_notes_batch(input_path, args.output_dir, lessons)
+        if not reports:
+            print("Error: no matching PPTX files found.", file=sys.stderr)
+            return 1
+        for report in reports:
+            print(f"Lesson {report.lesson_number}: {report.slides_updated} slides updated -> {report.pptx_path}")
+            if report.count_mismatch:
+                print(f"  Warning: parsed slide count differs from PPTX slide count.")
+            if report.slides_without_notes:
+                print(f"  Slides without NOTES in source (left unchanged): {report.slides_without_notes}")
+        return 0
 
     if args.insert_warmup_notes:
         try:
@@ -267,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
             template_gamma_id=template_id,
             theme_id=args.theme_id or os.getenv("GAMMA_THEME_ID"),
             post_process_notes=args.normalize_notes_on_export,
+            reference_pptx=args.reference_pptx,
         ).run(input_path, lessons)
     except (ValueError, GammaAPIError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

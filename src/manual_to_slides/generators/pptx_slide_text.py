@@ -8,8 +8,35 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.util import Pt
 
 _ICON_CHARS = frozenset({"🔊", "🐢"})
-_MIN_TEXT_FONT_PT = 28.0
+_MIN_TEXT_FONT_PT = 25.0
+_MAX_TEXT_FONT_PT = 25.0
+_MIN_FIT_FONT_PT = 18.0
+_TITLE_FONT_PT = 36.0
 _NORMAL_SLOW_PATTERN = re.compile(r"\bNormal\b|\bSlow\b", re.IGNORECASE)
+
+
+def adaptive_font_pt(line_count: int, max_line_len: int, *, audio_icons: int = 0) -> float:
+    """Pick a readable font size that keeps dense slides on-screen."""
+    if line_count <= 4 and max_line_len <= 45:
+        size = 25.0
+    elif line_count <= 5 and max_line_len <= 55:
+        size = 23.0
+    elif line_count <= 6:
+        size = 21.0
+    elif line_count <= 8:
+        size = 20.0
+    elif line_count <= 10:
+        size = 18.0
+    else:
+        size = 18.0
+
+    if max_line_len > 70:
+        size = min(size, 20.0)
+    if audio_icons >= 6:
+        size = min(size, 18.0)
+    elif audio_icons >= 3:
+        size = min(size, 20.0)
+    return max(_MIN_FIT_FONT_PT, size)
 
 
 def _is_icon_only(text: str) -> bool:
@@ -18,17 +45,13 @@ def _is_icon_only(text: str) -> bool:
 
 
 def _clean_run_text(text: str) -> str:
-    cleaned = _NORMAL_SLOW_PATTERN.sub("", text)
-    cleaned = re.sub(r"[ \t\xa0]+", " ", cleaned)
-    return cleaned.strip()
+    stripped = text.strip()
+    if re.fullmatch(r"Normal|Slow", stripped, re.IGNORECASE):
+        return ""
+    return text
 
 
 def _apply_run_rules(run, *, min_text_pt: float) -> None:
-    original = run.text
-    cleaned = _clean_run_text(original)
-    if cleaned != original:
-        run.text = cleaned if cleaned else ""
-
     text = run.text
     if not text.strip():
         return
@@ -39,6 +62,63 @@ def _apply_run_rules(run, *, min_text_pt: float) -> None:
         return
     if run.font.size.pt < min_text_pt:
         run.font.size = Pt(min_text_pt)
+
+
+def _paragraph_is_title(paragraph) -> bool:
+    sizes = [run.font.size.pt for run in paragraph.runs if run.font.size is not None]
+    return bool(sizes) and min(sizes) >= _TITLE_FONT_PT
+
+
+def _body_paragraphs(text_frame):
+    paragraphs = []
+    for paragraph in text_frame.paragraphs:
+        text = paragraph.text.strip()
+        if not text or _is_marker_only_content(text):
+            continue
+        if _paragraph_is_title(paragraph):
+            continue
+        paragraphs.append(paragraph)
+    return paragraphs
+
+
+def _fit_text_frame_font(
+    text_frame,
+    *,
+    audio_icons: int = 0,
+    max_text_pt: float = _MAX_TEXT_FONT_PT,
+) -> None:
+    paragraphs = _body_paragraphs(text_frame)
+    if not paragraphs:
+        return
+
+    lines = [paragraph.text.strip() for paragraph in paragraphs]
+    line_count = len(lines)
+    max_line_len = max(len(line) for line in lines)
+    target = adaptive_font_pt(line_count, max_line_len, audio_icons=audio_icons)
+    target = min(max_text_pt, target)
+
+    for paragraph in paragraphs:
+        for run in paragraph.runs:
+            if _is_icon_only(run.text.strip()):
+                run.font.size = Pt(14.0)
+                continue
+            if not run.text.strip():
+                continue
+            run.font.size = Pt(target)
+
+
+def _fit_shape_fonts(shapes, *, audio_icons: int = 0) -> None:
+    for shape in shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+            _fit_shape_fonts(shape.shapes, audio_icons=audio_icons)
+            continue
+        if shape.has_table:
+            for row in shape.table.rows:
+                for cell in row.cells:
+                    _fit_text_frame_font(cell.text_frame, audio_icons=audio_icons)
+            continue
+        if hasattr(shape, "text_frame"):
+            _fit_text_frame_font(shape.text_frame, audio_icons=audio_icons)
 
 
 def _apply_text_frame_rules(text_frame, *, min_text_pt: float) -> None:
@@ -65,7 +145,9 @@ _AUDIO_MARKER_TEXT = "🔊 \xa0 🐢"
 
 
 def _shape_is_marker_only(text: str) -> bool:
-    stripped = _clean_run_text(text)
+    stripped = text.strip()
+    if re.fullmatch(r"Normal|Slow", stripped, re.IGNORECASE):
+        return True
     if not stripped:
         return False
     return all(ch in _ICON_CHARS or ch.isspace() for ch in stripped)
@@ -83,7 +165,7 @@ def _shape_needs_marker_line(text: str) -> bool:
         "High-Frequency Words",
     }:
         return False
-    if re.search(r"\w\s*/\s*\w", stripped):
+    if re.search(r"\w\s*/\s*\w", stripped) and not re.search(r"[.!?]", stripped):
         return False
     if re.search(r"_{3,}", stripped):
         return False
@@ -94,7 +176,7 @@ def _shape_needs_marker_line(text: str) -> bool:
     if " " not in stripped and stripped.islower() and len(stripped) <= 3:
         return False
     latin = sum(ch.isascii() and ch.isalpha() for ch in stripped)
-    return latin >= 3
+    return latin >= 2
 
 
 def _write_marker_paragraph(paragraph) -> None:
@@ -114,19 +196,6 @@ def _append_marker_line(text_frame) -> None:
     _write_marker_paragraph(text_frame.add_paragraph())
 
 
-def _strip_run_labels(run) -> None:
-    original = run.text
-    cleaned = _clean_run_text(original)
-    if cleaned != original:
-        run.text = cleaned if cleaned else ""
-
-
-def _strip_text_frame_labels(text_frame) -> None:
-    for paragraph in text_frame.paragraphs:
-        for run in paragraph.runs:
-            _strip_run_labels(run)
-
-
 def _strip_shape_labels(shapes) -> None:
     for shape in shapes:
         if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
@@ -135,10 +204,12 @@ def _strip_shape_labels(shapes) -> None:
         if shape.has_table:
             for row in shape.table.rows:
                 for cell in row.cells:
-                    _strip_text_frame_labels(cell.text_frame)
+                    if re.fullmatch(r"Normal|Slow", cell.text.strip(), re.IGNORECASE):
+                        cell.text_frame.text = ""
             continue
         if hasattr(shape, "text_frame"):
-            _strip_text_frame_labels(shape.text_frame)
+            if re.fullmatch(r"Normal|Slow", shape.text.strip(), re.IGNORECASE):
+                shape.text_frame.text = ""
 
 
 def strip_audio_marker_labels(
@@ -399,6 +470,45 @@ def _enhance_content_slide(slide, *, min_text_pt: float) -> None:
     _apply_shape_rules(slide.shapes, min_text_pt=min_text_pt)
     _inline_markers_in_shapes(slide.shapes)
     _merge_separate_marker_shapes(slide)
+    audio_icons = sum(
+        1 for shape in slide.shapes if getattr(shape, "media_type", None) is not None
+    )
+    _fit_shape_fonts(slide.shapes, audio_icons=audio_icons)
+
+
+def fit_lesson_slide_text(
+    path: str | Path,
+    *,
+    output_path: str | Path | None = None,
+) -> Path:
+    """Shrink dense middle-slide text so it stays inside the slide area."""
+    source = Path(path)
+    target = Path(output_path) if output_path else source
+    presentation = Presentation(str(source))
+    last_index = len(presentation.slides) - 1
+
+    for index, slide in enumerate(presentation.slides):
+        if index == 0 or index == last_index:
+            continue
+        audio_icons = sum(
+            1 for shape in slide.shapes if getattr(shape, "media_type", None) is not None
+        )
+        _fit_shape_fonts(slide.shapes, audio_icons=audio_icons)
+
+    presentation.save(str(target))
+    return target
+
+
+def fit_lesson_slide_text_batch(
+    output_dir: str | Path,
+    lesson_numbers: range | list[int] | None = None,
+) -> list[Path]:
+    output_dir = Path(output_dir)
+    updated: list[Path] = []
+    for path in _lesson_pptx_paths(output_dir, lesson_numbers):
+        fit_lesson_slide_text(path)
+        updated.append(path)
+    return updated
 
 
 def apply_lesson_font_floor(

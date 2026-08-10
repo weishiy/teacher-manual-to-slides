@@ -6,6 +6,8 @@ from manual_to_slides.parser.lesson_supplements import get_lesson_supplements
 
 def enrich_lesson(lesson: Lesson) -> Lesson:
     """Fill header-only time blocks with lesson-specific slide content."""
+    if lesson.source_format in {"course", "course_txt"}:
+        return lesson
     supplements = get_lesson_supplements(lesson.number)
     if not supplements:
         return lesson

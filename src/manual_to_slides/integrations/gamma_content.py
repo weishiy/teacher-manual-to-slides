@@ -358,16 +358,24 @@ def lesson_to_gamma_text(lesson: Lesson) -> str:
     return "\n\n---\n\n".join(cards).strip()
 
 
-def lesson_to_template_prompt(lesson: Lesson) -> str:
+def lesson_to_template_prompt(lesson: Lesson, *, reference_pptx: str | None = None) -> str:
     cards = lesson_to_gamma_text(lesson).split("\n\n---\n\n")
     mapped_cards = []
     for index, card in enumerate(cards, start=1):
         mapped_cards.append(f"REPLACE CARD {index} WITH:\n{card.strip()}")
 
     card_mapping = "\n\n".join(mapped_cards)
+    reference = reference_pptx or "data/input/Lesson 1.pptx"
+    source_note = (
+        "Content source: Course1-10.txt (exact DISPLAY ON SLIDE lines).\n"
+        if lesson.source_format == "course_txt"
+        else ""
+    )
     return (
         f"IMPORTANT: Transform this template from Lesson 1 into Lesson {lesson.number}.\n"
         f"Lesson title: {lesson.title}\n"
+        f"Visual/style reference: {reference}\n"
+        f"{source_note}"
         "Delete ALL old Lesson 1 text ('Hello. I Am Here.', 'I am here', etc.).\n"
         "Keep the exact same visual design, layout, colors, icons, spacing, fonts, and card count.\n"
         "Replace 100% of the text on every card using the mappings below.\n"
